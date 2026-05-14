@@ -7,17 +7,19 @@ jobs:
   ide-gui-spike:
     name: ${{ matrix.ide }} GUI smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           - ide: vscode
             window_title: Visual Studio Code
-            command: code
           - ide: cursor
             window_title: Cursor
-            command: /tmp/cursor/squashfs-root/AppRun
+          - ide: windsurf
+            window_title: Windsurf
+          - ide: antigravity
+            window_title: Antigravity
 
     env:
       DISPLAY: :99
@@ -44,8 +46,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            ca-certificates \
+            curl \
             dbus-x11 \
             ffmpeg \
+            jq \
+            libasound2t64 \
+            libgbm1 \
+            libgtk-3-0 \
+            libnss3 \
+            libsecret-1-0 \
+            libxss1 \
             openbox \
             scrot \
             wget \
@@ -62,16 +73,85 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y code
           code --version | tee "$EVIDENCE_DIR/ide-version.txt"
+          echo "IDE_COMMAND=code" >> "$GITHUB_ENV"
 
       - name: Install Cursor
         if: matrix.ide == 'cursor'
         run: |
           mkdir -p /tmp/cursor
-          wget -O /tmp/cursor/Cursor.AppImage https://downloader.cursor.sh/linux/appImage/x64
+          CURSOR_URL=$(python3 - <<'PY'
+          import json
+          import urllib.request
+
+          request = urllib.request.Request(
+              'https://cursor.com/api/download?platform=linux-x64&releaseTrack=stable',
+              headers={'User-Agent': 'Mozilla/5.0'}
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              payload = json.load(response)
+          print(payload['downloadUrl'])
+          PY
+          )
+          echo "$CURSOR_URL" | tee "$EVIDENCE_DIR/cursor-download-url.txt"
+          curl -L --fail --show-error --progress-bar "$CURSOR_URL" -o /tmp/cursor/Cursor.AppImage
           chmod +x /tmp/cursor/Cursor.AppImage
           cd /tmp/cursor
           ./Cursor.AppImage --appimage-extract > "$EVIDENCE_DIR/cursor-extract.log" 2>&1
           /tmp/cursor/squashfs-root/AppRun --version | tee "$EVIDENCE_DIR/ide-version.txt" || true
+          echo "IDE_COMMAND=/tmp/cursor/squashfs-root/AppRun" >> "$GITHUB_ENV"
+
+      - name: Install Windsurf
+        if: matrix.ide == 'windsurf'
+        run: |
+          mkdir -p /tmp/windsurf
+          WINDSURF_URL="https://windsurf.com/api/windsurf/download-redirect?build=linux-x64&isNext=false"
+          echo "$WINDSURF_URL" | tee "$EVIDENCE_DIR/windsurf-download-url.txt"
+          curl -L --fail --show-error --progress-bar "$WINDSURF_URL" -o /tmp/windsurf/Windsurf.tar.gz
+          tar -xzf /tmp/windsurf/Windsurf.tar.gz -C /tmp/windsurf
+          /tmp/windsurf/Windsurf/windsurf --version | tee "$EVIDENCE_DIR/ide-version.txt" || true
+          echo "IDE_COMMAND=/tmp/windsurf/Windsurf/windsurf" >> "$GITHUB_ENV"
+
+      - name: Install Antigravity
+        if: matrix.ide == 'antigravity'
+        run: |
+          mkdir -p /tmp/antigravity
+          ANTIGRAVITY_URL=$(python3 - <<'PY'
+          import gzip
+          import re
+          import urllib.request
+
+          request = urllib.request.Request(
+              'https://antigravity.google/download',
+              headers={'User-Agent': 'Mozilla/5.0', 'Accept-Encoding': 'gzip'}
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              body = response.read()
+              if response.headers.get('content-encoding') == 'gzip' or body[:2] == b'\x1f\x8b':
+                  body = gzip.decompress(body)
+          html = body.decode('utf-8', 'replace')
+          pattern = r'https://edgedl\.me\.gvt1\.com/[^"\']+linux-x64/Antigravity\.tar\.gz'
+          match = re.search(pattern, html)
+          if not match:
+              request = urllib.request.Request(
+                  'https://antigravity.google/main-5LR4F4TY.js',
+                  headers={'User-Agent': 'Mozilla/5.0', 'Accept-Encoding': 'gzip'}
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  body = response.read()
+                  if response.headers.get('content-encoding') == 'gzip' or body[:2] == b'\x1f\x8b':
+                      body = gzip.decompress(body)
+              js = body.decode('utf-8', 'replace')
+              match = re.search(pattern, js)
+          if not match:
+              raise SystemExit('Could not find Antigravity linux-x64 tarball URL')
+          print(match.group(0))
+          PY
+          )
+          echo "$ANTIGRAVITY_URL" | tee "$EVIDENCE_DIR/antigravity-download-url.txt"
+          curl -L --fail --show-error --progress-bar "$ANTIGRAVITY_URL" -o /tmp/antigravity/Antigravity.tar.gz
+          tar -xzf /tmp/antigravity/Antigravity.tar.gz -C /tmp/antigravity
+          /tmp/antigravity/Antigravity/antigravity --version | tee "$EVIDENCE_DIR/ide-version.txt" || true
+          echo "IDE_COMMAND=/tmp/antigravity/Antigravity/antigravity" >> "$GITHUB_ENV"
 
       - name: Start virtual desktop
         run: |
@@ -100,7 +180,7 @@ jobs:
       - name: Launch IDE
         run: |
           set -x
-          nohup ${{ matrix.command }} \
+          nohup "$IDE_COMMAND" \
             --no-sandbox \
             --disable-gpu \
             --disable-dev-shm-usage \
@@ -112,7 +192,7 @@ jobs:
 
       - name: Wait for IDE window
         run: |
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 90); do
             if xdotool search --onlyvisible --name "${{ matrix.window_title }}" > "$EVIDENCE_DIR/window-ids.txt" 2>/dev/null; then
               cat "$EVIDENCE_DIR/window-ids.txt"
               exit 0

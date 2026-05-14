@@ -5,7 +5,7 @@ This repository validates whether GitHub-hosted Ubuntu runners can support basic
 The spike intentionally does **not** test any product extension. It only verifies that a runner can:
 
 - start a virtual desktop with Xvfb;
-- launch VS Code and Cursor;
+- launch VS Code, Cursor, Windsurf, and Antigravity;
 - simulate keyboard input;
 - capture screenshots;
 - record a short video;
@@ -19,6 +19,8 @@ The spike intentionally does **not** test any product extension. It only verifie
 4. Download the artifacts from the completed run:
    - `vscode-gui-spike-evidence`
    - `cursor-gui-spike-evidence`
+   - `windsurf-gui-spike-evidence`
+   - `antigravity-gui-spike-evidence`
 
 ## Pass criteria
 
@@ -37,7 +39,7 @@ This validates the CI GUI substrate only:
 GitHub Actions Ubuntu runner
   -> Xvfb virtual display
   -> Openbox window manager
-  -> VS Code / Cursor
+  -> VS Code / Cursor / Windsurf / Antigravity
   -> xdotool keyboard input
   -> screenshots + video artifacts
 ```
@@ -56,5 +58,7 @@ Those can be layered on only after this basic desktop substrate works.
 ## Notes
 
 - VS Code is installed from Microsoft's Linux package repository.
-- Cursor is downloaded as a Linux AppImage from Cursor's download endpoint and extracted before execution. If Cursor changes its download endpoint or AppImage behavior, the Cursor matrix leg may need adjustment.
+- Cursor is downloaded from Cursor's stable Linux download API as an AppImage and extracted before execution.
+- Windsurf is downloaded from Windsurf's stable Linux redirect endpoint as a tarball and extracted before execution.
+- Antigravity is downloaded from the Linux tarball linked by Antigravity's download page and extracted before execution.
 - The workflow uses `workflow_dispatch` only, so it does not run automatically on push or pull request.
