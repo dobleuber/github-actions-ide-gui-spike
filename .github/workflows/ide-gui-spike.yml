@@ -1,0 +1,160 @@
+name: IDE GUI Spike
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ide-gui-spike:
+    name: ${{ matrix.ide }} GUI smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ide: vscode
+            window_title: Visual Studio Code
+            command: code
+          - ide: cursor
+            window_title: Cursor
+            command: /tmp/cursor/squashfs-root/AppRun
+
+    env:
+      DISPLAY: :99
+      SCREEN_SIZE: 1920x1080
+      EVIDENCE_DIR: /tmp/ide-gui-spike-evidence/${{ matrix.ide }}
+      USER_DATA_DIR: /tmp/ide-gui-spike-user-data/${{ matrix.ide }}
+      EXTENSIONS_DIR: /tmp/ide-gui-spike-extensions/${{ matrix.ide }}
+      WORKSPACE_DIR: /tmp/ide-gui-spike-workspace/${{ matrix.ide }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: |
+          mkdir -p "$EVIDENCE_DIR" "$USER_DATA_DIR" "$EXTENSIONS_DIR" "$WORKSPACE_DIR"
+          cat > "$WORKSPACE_DIR/README.md" <<'EOF'
+          # IDE GUI Spike Workspace
+
+          This temporary workspace is opened by the IDE GUI spike workflow.
+          EOF
+
+      - name: Install GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            dbus-x11 \
+            ffmpeg \
+            openbox \
+            scrot \
+            wget \
+            x11-utils \
+            xdotool \
+            xvfb
+
+      - name: Install VS Code
+        if: matrix.ide == 'vscode'
+        run: |
+          wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor > /tmp/packages.microsoft.gpg
+          sudo install -o root -g root -m 644 /tmp/packages.microsoft.gpg /usr/share/keyrings/packages.microsoft.gpg
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/packages.microsoft.gpg] https://packages.microsoft.com/repos/code stable main" | sudo tee /etc/apt/sources.list.d/vscode.list
+          sudo apt-get update
+          sudo apt-get install -y code
+          code --version | tee "$EVIDENCE_DIR/ide-version.txt"
+
+      - name: Install Cursor
+        if: matrix.ide == 'cursor'
+        run: |
+          mkdir -p /tmp/cursor
+          wget -O /tmp/cursor/Cursor.AppImage https://downloader.cursor.sh/linux/appImage/x64
+          chmod +x /tmp/cursor/Cursor.AppImage
+          cd /tmp/cursor
+          ./Cursor.AppImage --appimage-extract > "$EVIDENCE_DIR/cursor-extract.log" 2>&1
+          /tmp/cursor/squashfs-root/AppRun --version | tee "$EVIDENCE_DIR/ide-version.txt" || true
+
+      - name: Start virtual desktop
+        run: |
+          nohup Xvfb "$DISPLAY" -screen 0 ${SCREEN_SIZE}x24 -ac +extension RANDR > "$EVIDENCE_DIR/xvfb.log" 2>&1 &
+          echo $! > "$EVIDENCE_DIR/xvfb.pid"
+          sleep 2
+          nohup openbox > "$EVIDENCE_DIR/openbox.log" 2>&1 &
+          echo $! > "$EVIDENCE_DIR/openbox.pid"
+          sleep 2
+          xdpyinfo -display "$DISPLAY" | tee "$EVIDENCE_DIR/xdpyinfo.txt"
+
+      - name: Start video recording
+        run: |
+          nohup ffmpeg \
+            -y \
+            -f x11grab \
+            -video_size "$SCREEN_SIZE" \
+            -framerate 15 \
+            -i "$DISPLAY.0" \
+            -codec:v libx264 \
+            -pix_fmt yuv420p \
+            "$EVIDENCE_DIR/${{ matrix.ide }}-gui-spike.mp4" \
+            > "$EVIDENCE_DIR/ffmpeg.log" 2>&1 &
+          echo $! > "$EVIDENCE_DIR/ffmpeg.pid"
+
+      - name: Launch IDE
+        run: |
+          set -x
+          nohup ${{ matrix.command }} \
+            --no-sandbox \
+            --disable-gpu \
+            --disable-dev-shm-usage \
+            --user-data-dir "$USER_DATA_DIR" \
+            --extensions-dir "$EXTENSIONS_DIR" \
+            --new-window "$WORKSPACE_DIR" \
+            > "$EVIDENCE_DIR/${{ matrix.ide }}.log" 2>&1 &
+          echo $! > "$EVIDENCE_DIR/${{ matrix.ide }}.pid"
+
+      - name: Wait for IDE window
+        run: |
+          for attempt in $(seq 1 60); do
+            if xdotool search --onlyvisible --name "${{ matrix.window_title }}" > "$EVIDENCE_DIR/window-ids.txt" 2>/dev/null; then
+              cat "$EVIDENCE_DIR/window-ids.txt"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for ${{ matrix.window_title }}" >&2
+          xwininfo -root -tree > "$EVIDENCE_DIR/window-tree-timeout.txt" || true
+          exit 1
+
+      - name: Interact with IDE and capture screenshots
+        run: |
+          WINDOW_ID=$(head -n 1 "$EVIDENCE_DIR/window-ids.txt")
+          xdotool windowactivate "$WINDOW_ID"
+          sleep 2
+          scrot "$EVIDENCE_DIR/${{ matrix.ide }}-opened.png"
+          xdotool key ctrl+shift+p
+          sleep 2
+          scrot "$EVIDENCE_DIR/${{ matrix.ide }}-command-palette.png"
+          xdotool type "Preferences: Open Settings"
+          sleep 2
+          scrot "$EVIDENCE_DIR/${{ matrix.ide }}-typed-command.png"
+          xwininfo -root -tree > "$EVIDENCE_DIR/window-tree.txt" || true
+
+      - name: Stop video recording
+        if: always()
+        run: |
+          if [ -f "$EVIDENCE_DIR/ffmpeg.pid" ]; then
+            kill -INT "$(cat "$EVIDENCE_DIR/ffmpeg.pid")" || true
+            sleep 5
+          fi
+
+      - name: Collect process info
+        if: always()
+        run: |
+          ps aux > "$EVIDENCE_DIR/processes.txt"
+          ls -la "$EVIDENCE_DIR" > "$EVIDENCE_DIR/evidence-files.txt"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.ide }}-gui-spike-evidence
+          path: /tmp/ide-gui-spike-evidence/${{ matrix.ide }}
+          if-no-files-found: error

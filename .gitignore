@@ -1,0 +1,9 @@
+# Local artifacts
+.DS_Store
+*.log
+*.mp4
+*.png
+
+# Temporary local test outputs
+evidence/
+tmp/
